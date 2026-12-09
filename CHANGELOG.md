@@ -1,6 +1,19 @@
 # Changelog
 
-### [2.3.0](https://www.npmjs.com/package/connect-web-sdk/v/2.3.0) (Latest)
+### [2.3.1](https://www.npmjs.com/package/connect-web-sdk/v/2.3.1) (Latest)
+---
+###### Bug Fixes
+- Fixed duplicate events in iframe mode. Events such as onRoute, onUser and onDone no longer fire more than once when the Connect iframe loads again during a launch.
+- onLoad is now called once per launch, including in Safari when the user navigates back within Connect.
+- Fixed error 1412 "Invalid Implementation" when two Connect windows are open on the same page. Each launch now only accepts messages from its own Connect iframe or popup.
+- destroy() now fully cleans up, so nothing from a previous launch runs during the next one.
+
+###### Considerations for upgrading to 2.3.1:
+- This is a non-breaking change. No integration changes are required.
+- If your integration relied on onLoad firing more than once in a launch, it will now receive one call per launch.
+- Load the SDK once per page and call Connect.destroy() before launching Connect again.
+
+### [2.3.0](https://www.npmjs.com/package/connect-web-sdk/v/2.3.0) (07/11/2025)
 ---
 ###### Accessibility Improvements
 - Updated iframe accessibility attributes to enhance compliance and user experience.

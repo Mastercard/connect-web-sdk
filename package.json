@@ -1,6 +1,6 @@
 {
   "name": "connect-web-sdk",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Mastercard Open Banking Connect Web SDK",
   "main": "dist/mastercard-connect-cjs.min.js",
   "module": "dist/mastercard-connect-esm.min.js",
@@ -15,7 +15,7 @@
     "prettier-fix": "prettier --write ."
   },
   "publishConfig": {
-    "registry":"https://repo.fini.city/artifactory/api/npm/npm-private/"
+    "registry": "https://repo.fini.city/artifactory/api/npm/npm-private/"
   },
   "exports": {
     ".": {

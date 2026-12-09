@@ -26,9 +26,26 @@ let onMessageFn: any;
 let connectUrl: string;
 let iframe: any;
 let metaEl: any;
-let targetWindow: Window;
+let targetWindow: Window | undefined;
 let connectOrigin: string;
 let popupWindow: Window | null;
+let pingIntervalId: any;
+// USC-7645: Safari fires the iframe's load event on in-page back navigation, so onload can
+// run several times per launch. The partner's onLoad is reported once per launch.
+let onLoadCalled = false;
+
+// Stops this launch's ping loop and message listener. Called before a new
+// handshake starts and on destroy(), so a launch never leaves a timer or a
+// listener behind that could react to another Connect window.
+function stopMessaging() {
+  if (pingIntervalId !== undefined) {
+    clearInterval(pingIntervalId);
+    pingIntervalId = undefined;
+  }
+  if (onMessageFn) {
+    window.removeEventListener('message', onMessageFn);
+  }
+}
 
 const PopupActionType = {
   OPEN: 'OPEN',
@@ -134,8 +151,10 @@ export const Connect: Connect = {
 
     iframe = undefined;
     metaEl = undefined;
+    onLoadCalled = false;
+    targetWindow = undefined;
 
-    window.removeEventListener('message', onMessageFn);
+    stopMessaging();
   },
 
   launch(
@@ -187,6 +206,9 @@ export const Connect: Connect = {
           'You must destroy the iframe before you can open a new one. Call "destroy()"'
         );
       }
+
+      // NOTE: reset only once this launch is accepted, so a rejected launch can't make the open iframe report onLoad again.
+      onLoadCalled = false;
 
       if (!document.getElementById(STYLES_ID)) {
         const style = document.createElement('style');
@@ -258,7 +280,10 @@ export const Connect: Connect = {
       iframe.onload = () => {
         targetWindow = iframe.contentWindow;
         this.initPostMessage(options, evHandlers);
-        evHandlers.onLoad && evHandlers.onLoad();
+        if (!onLoadCalled) {
+          onLoadCalled = true;
+          evHandlers.onLoad && evHandlers.onLoad();
+        }
         iframe && iframe?.focus();
       };
 
@@ -270,6 +295,9 @@ export const Connect: Connect = {
     options: ConnectOptions,
     eventHandlers: ConnectEventHandlers
   ) {
+    // NOTE: one handshake per launch — drop any previous timer/listener first
+    stopMessaging();
+
     // NOTE: ping connect until it responds
     const intervalId = setInterval(() => {
       const data = {
@@ -289,12 +317,20 @@ export const Connect: Connect = {
 
       this.postMessage(data);
     }, 1000);
+    pingIntervalId = intervalId;
 
     onMessageFn = (event: any) => {
       const payload = event.data.data;
       const eventType = event.data.type;
-      // NOTE: make sure it's Connect and not a bad actor
-      if (event.origin === connectOrigin) {
+      // NOTE: make sure it's Connect and not a bad actor, and that it is THIS
+      // launch's Connect window. Other Connect windows on the page (e.g. a
+      // second SDK copy) share the origin; trusting their `ack` would stop
+      // this launch's pings and Connect would raise 1412 (USC-7023).
+      if (
+        event.origin === connectOrigin &&
+        !!targetWindow &&
+        event.source === targetWindow
+      ) {
         // NOTE: If onUrl is present in eventHandlers, then SDK won't handle (open/close) the popups.
         // The default behavior for popups remains unchanged if an onUrl handler is not supplied.
         const handlePopups = !!evHandlers.onUrl;

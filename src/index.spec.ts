@@ -43,6 +43,15 @@ const defaultEventHandlers: ConnectEventHandlers = {
 };
 
 const url = 'http://test.com';
+
+// Simulates the browser firing the launched iframe's `load` event and returns
+// the frame's window — the only window the SDK should accept messages from.
+const fireIframeLoad = (frame?: HTMLIFrameElement): Window => {
+  const target =
+    frame || (document.getElementById(IFRAME_ID) as HTMLIFrameElement);
+  (target.onload as any)();
+  return target.contentWindow as Window;
+};
 describe('Connect', () => {
   let mockWindow;
   beforeEach(() => {
@@ -150,16 +159,18 @@ describe('Connect', () => {
 
     test('should remove postMessage event listener', () => {
       let onMessageFn;
-      window.addEventListener = (cb) => {
-        onMessageFn = cb;
-      };
-      jest.spyOn(window, 'removeEventListener');
+      spyOn(window, 'addEventListener').and.callFake((type, cb) => {
+        if (type === 'message') onMessageFn = cb;
+      });
+      spyOn(window, 'removeEventListener');
       Connect.launch(url, {
         onDone: () => {},
         onError: () => {},
         onCancel: () => {},
       });
+      fireIframeLoad();
       Connect.destroy();
+      expect(onMessageFn).toEqual(expect.any(Function));
       expect(window.removeEventListener).toHaveBeenCalledWith(
         'message',
         onMessageFn
@@ -567,47 +578,71 @@ describe('Connect', () => {
         onCancel: jest.fn(),
       };
       Connect.launch(url, eventHandlers);
+      const frameWindow = fireIframeLoad();
       Connect.initPostMessage({ selector: '#container' }, defaultEventHandlers);
 
       expect(window.addEventListener).toHaveBeenCalled();
       spyOn(window, 'clearInterval');
-      eventHandler({ origin: url, data: { type: ACK_EVENT } });
+      eventHandler({
+        origin: url,
+        source: frameWindow,
+        data: { type: ACK_EVENT },
+      });
       expect(window.clearInterval).toHaveBeenCalled();
 
       spyOn(Connect, 'openPopupWindow').and.callThrough();
       spyOn(Connect, 'destroy');
       eventHandler({
         origin: url,
+        source: frameWindow,
         data: { type: URL_EVENT, url: 'http://oauth.com' },
       });
       expect(Connect.openPopupWindow).toHaveBeenCalledWith('http://oauth.com');
 
       const payload = { test: true };
-      eventHandler({ origin: url, data: { type: DONE_EVENT, data: payload } });
+      eventHandler({
+        origin: url,
+        source: frameWindow,
+        data: { type: DONE_EVENT, data: payload },
+      });
       expect(eventHandlers.onDone).toHaveBeenCalledWith(payload);
       expect(Connect.destroy).toHaveBeenCalledTimes(1);
 
       eventHandler({
         origin: url,
+        source: frameWindow,
         data: { type: CANCEL_EVENT, data: payload },
       });
       expect(eventHandlers.onCancel).toHaveBeenCalledWith(payload);
       expect(Connect.destroy).toHaveBeenCalledTimes(2);
 
-      eventHandler({ origin: url, data: { type: ERROR_EVENT, data: payload } });
-      expect(eventHandlers.onCancel).toHaveBeenCalledWith(payload);
-      expect(Connect.destroy).toHaveBeenCalledTimes(3);
-
-      eventHandler({ origin: url, data: { type: ROUTE_EVENT, data: payload } });
-      expect(eventHandlers.onCancel).toHaveBeenCalledWith(payload);
-      expect(Connect.destroy).toHaveBeenCalledTimes(3);
-
-      eventHandler({ origin: url, data: { type: USER_EVENT, data: payload } });
+      eventHandler({
+        origin: url,
+        source: frameWindow,
+        data: { type: ERROR_EVENT, data: payload },
+      });
       expect(eventHandlers.onCancel).toHaveBeenCalledWith(payload);
       expect(Connect.destroy).toHaveBeenCalledTimes(3);
 
       eventHandler({
         origin: url,
+        source: frameWindow,
+        data: { type: ROUTE_EVENT, data: payload },
+      });
+      expect(eventHandlers.onCancel).toHaveBeenCalledWith(payload);
+      expect(Connect.destroy).toHaveBeenCalledTimes(3);
+
+      eventHandler({
+        origin: url,
+        source: frameWindow,
+        data: { type: USER_EVENT, data: payload },
+      });
+      expect(eventHandlers.onCancel).toHaveBeenCalledWith(payload);
+      expect(Connect.destroy).toHaveBeenCalledTimes(3);
+
+      eventHandler({
+        origin: url,
+        source: frameWindow,
         data: { type: CLOSE_POPUP_EVENT, data: payload },
       });
       expect(popupMock.close).toHaveBeenCalled();
@@ -630,7 +665,11 @@ describe('Connect', () => {
 
       expect(window.addEventListener).toHaveBeenCalled();
       spyOn(window, 'clearInterval');
-      eventHandler({ origin: url, data: { type: ACK_EVENT } });
+      eventHandler({
+        origin: url,
+        source: mockWindow,
+        data: { type: ACK_EVENT },
+      });
       expect(window.clearInterval).not.toHaveBeenCalled();
     });
 
@@ -647,11 +686,13 @@ describe('Connect', () => {
         onUrl: jest.fn(),
       };
       Connect.launch(url, eventHandlers);
+      const frameWindow = fireIframeLoad();
       Connect.initPostMessage({}, eventHandlers);
 
       const testUrl = 'https://example.com';
       eventHandler({
         origin: url,
+        source: frameWindow,
         data: { type: URL_EVENT, url: testUrl },
       });
 
@@ -670,6 +711,7 @@ describe('Connect', () => {
         onCancel: jest.fn(),
       };
       Connect.launch(url, eventHandlers);
+      const frameWindow = fireIframeLoad();
       Connect.initPostMessage({}, eventHandlers);
 
       spyOn(Connect, 'openPopupWindow');
@@ -677,6 +719,7 @@ describe('Connect', () => {
       const testUrl = 'https://example.com';
       eventHandler({
         origin: url,
+        source: frameWindow,
         data: { type: URL_EVENT, url: testUrl },
       });
 
@@ -703,11 +746,287 @@ describe('Connect', () => {
 
       eventHandler({
         origin: url,
+        source: mockWindow,
         data: { type: CLOSE_POPUP_EVENT },
       });
 
       expect(mockPopupWindow.close).not.toHaveBeenCalled();
       expect(eventHandlers.onUrl).toHaveBeenCalledWith('CLOSE');
+    });
+  });
+
+  // USC-7023: two Connect frames on one page (e.g. two SDK copies) must not
+  // starve each other. Previously any message from the Connect origin was
+  // trusted, so frame A's `ack` cleared frame B's ping interval and frame B
+  // raised 1412 "Invalid Implementation".
+  describe('cross-window isolation (USC-7023)', () => {
+    let listeners: any[];
+    const deliver = (event: any) => listeners.forEach((fn) => fn(event));
+    const handlers = () => ({
+      onDone: jest.fn(),
+      onError: jest.fn(),
+      onCancel: jest.fn(),
+    });
+
+    beforeEach(() => {
+      // earlier specs stub clearInterval, leaving their ping timers pending
+      jest.clearAllTimers();
+      listeners = [];
+      spyOn(window, 'addEventListener').and.callFake((type, fn) => {
+        if (type === 'message') listeners.push(fn);
+      });
+      spyOn(window, 'removeEventListener').and.callFake((type, fn) => {
+        listeners = listeners.filter((l) => l !== fn);
+      });
+    });
+
+    test('ignores an ack from another window on the Connect origin and keeps pinging', () => {
+      Connect.launch(url, handlers());
+      const frameWindow = fireIframeLoad();
+      spyOn(Connect, 'postMessage').and.callFake(() => {});
+
+      deliver({ origin: url, source: {}, data: { type: ACK_EVENT } });
+      jest.advanceTimersByTime(1100);
+      expect(Connect.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: PING_EVENT })
+      );
+
+      deliver({ origin: url, source: frameWindow, data: { type: ACK_EVENT } });
+      (Connect.postMessage as any).calls.reset();
+      jest.advanceTimersByTime(3000);
+      expect(Connect.postMessage).not.toHaveBeenCalled();
+    });
+
+    test('ignores done, cancel and error events from another window', () => {
+      const eventHandlers = handlers();
+      Connect.launch(url, eventHandlers);
+      fireIframeLoad();
+      spyOn(Connect, 'destroy').and.callThrough();
+      const foreign = {};
+
+      deliver({ origin: url, source: foreign, data: { type: DONE_EVENT } });
+      deliver({ origin: url, source: foreign, data: { type: CANCEL_EVENT } });
+      deliver({ origin: url, source: foreign, data: { type: ERROR_EVENT } });
+
+      expect(eventHandlers.onDone).not.toHaveBeenCalled();
+      expect(eventHandlers.onCancel).not.toHaveBeenCalled();
+      expect(eventHandlers.onError).not.toHaveBeenCalled();
+      expect(Connect.destroy).not.toHaveBeenCalled();
+    });
+
+    test('ignores messages when no Connect window has loaded yet', () => {
+      const eventHandlers = handlers();
+      // iframe added but its `load` has not fired, so there is no target yet
+      Connect.launch(url, eventHandlers);
+      Connect.initPostMessage({}, eventHandlers);
+
+      deliver({ origin: url, source: undefined, data: { type: DONE_EVENT } });
+
+      expect(eventHandlers.onDone).not.toHaveBeenCalled();
+    });
+
+    test('destroy() stops the ping timer', () => {
+      Connect.launch(url, handlers());
+      fireIframeLoad();
+      spyOn(Connect, 'postMessage').and.callFake(() => {});
+
+      Connect.destroy();
+      jest.advanceTimersByTime(3000);
+
+      expect(Connect.postMessage).not.toHaveBeenCalled();
+      expect(listeners.length).toBe(0);
+    });
+
+    test('a repeated initPostMessage leaves a single ping timer and listener', () => {
+      spyOn(Connect, 'postMessage').and.callFake(() => {});
+
+      Connect.initPostMessage({}, defaultEventHandlers);
+      Connect.initPostMessage({}, defaultEventHandlers);
+      jest.advanceTimersByTime(1000);
+
+      expect(Connect.postMessage).toHaveBeenCalledTimes(1);
+      expect(listeners.length).toBe(1);
+    });
+
+    test('two SDK copies on one page: frame A ack does not stop pings to frame B', () => {
+      let copyA: any;
+      let copyB: any;
+      // two independent module instances = two SDK copies on one page
+      jest.resetModules();
+      copyA = require('./index').Connect;
+      jest.resetModules();
+      copyB = require('./index').Connect;
+      expect(copyA).not.toBe(copyB);
+      const containerA = document.createElement('div');
+      const containerB = document.createElement('div');
+      document.body.appendChild(containerA);
+      document.body.appendChild(containerB);
+
+      copyA.launch(url, handlers(), { node: containerA });
+      copyB.launch(url, handlers(), { node: containerB });
+      const frameA = fireIframeLoad(containerA.firstChild as HTMLIFrameElement);
+      fireIframeLoad(containerB.firstChild as HTMLIFrameElement);
+      spyOn(copyA, 'postMessage').and.callFake(() => {});
+      spyOn(copyB, 'postMessage').and.callFake(() => {});
+
+      deliver({ origin: url, source: frameA, data: { type: ACK_EVENT } });
+      jest.advanceTimersByTime(1100);
+
+      expect(copyA.postMessage).not.toHaveBeenCalled();
+      expect(copyB.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: PING_EVENT })
+      );
+
+      copyA.destroy();
+      copyB.destroy();
+      containerA.remove();
+      containerB.remove();
+    });
+  });
+
+  // USC-7645: Safari fires the iframe's load event on in-page back navigation inside
+  // Connect, and Connect can also load a new document in the iframe. Each load must
+  // re-handshake without adding listeners or ping timers; onLoad fires once per launch.
+  describe('repeated iframe load events (USC-7645)', () => {
+    let listeners: Set<any>;
+    let iframeStub: any;
+
+    beforeEach(() => {
+      jest.clearAllTimers();
+      listeners = new Set();
+      spyOn(window, 'addEventListener').and.callFake((type, fn) => {
+        if (type === 'message') listeners.add(fn);
+      });
+      spyOn(window, 'removeEventListener').and.callFake((type, fn) => {
+        if (type === 'message') listeners.delete(fn);
+      });
+      iframeStub = {
+        parentNode: { removeChild: jest.fn() },
+        setAttribute: jest.fn(),
+        contentWindow: { postMessage: jest.fn(), close: jest.fn() },
+        focus: jest.fn(),
+      };
+      const metaStub: any = {
+        parentNode: { removeChild: jest.fn() },
+        setAttribute: jest.fn(),
+      };
+      spyOn(document.head, 'appendChild').and.callFake(() => {});
+      spyOn(document.body, 'appendChild').and.callFake(() => {});
+      spyOn(window.document, 'createElement').and.callFake((element) =>
+        element === 'iframe' ? iframeStub : metaStub
+      );
+    });
+
+    const handlers = () => ({
+      onDone: jest.fn(),
+      onError: jest.fn(),
+      onCancel: jest.fn(),
+      onLoad: jest.fn(),
+      onRoute: jest.fn(),
+      onUser: jest.fn(),
+    });
+    const fromConnect = (data: any) =>
+      [...listeners].forEach((fn) =>
+        fn({ origin: url, source: iframeStub.contentWindow, data })
+      );
+    const pings = () =>
+      iframeStub.contentWindow.postMessage.mock.calls.filter(
+        ([data]: any[]) => data.type === PING_EVENT
+      ).length;
+
+    test('calls onLoad once and delivers each Connect event once after repeated loads', () => {
+      spyOn(window, 'open').and.returnValue(mockWindow);
+      const h = handlers();
+      Connect.launch(url, h);
+
+      iframeStub.onload();
+      iframeStub.onload();
+      iframeStub.onload();
+
+      expect(listeners.size).toBe(1);
+      fromConnect({ type: ROUTE_EVENT, data: { screen: 'x' } });
+      fromConnect({ type: USER_EVENT, data: { u: 1 } });
+      fromConnect({ type: URL_EVENT, url: 'https://bank.example' });
+      fromConnect({ type: DONE_EVENT, data: { code: 200 } });
+
+      expect(h.onLoad).toHaveBeenCalledTimes(1);
+      expect(h.onRoute).toHaveBeenCalledTimes(1);
+      expect(h.onUser).toHaveBeenCalledTimes(1);
+      expect(window.open).toHaveBeenCalledTimes(1);
+      expect(h.onDone).toHaveBeenCalledTimes(1);
+    });
+
+    test('runs a single ping timer after repeated loads', () => {
+      Connect.launch(url, handlers());
+
+      iframeStub.onload();
+      iframeStub.onload();
+      iframeStub.onload();
+      jest.advanceTimersByTime(1000);
+
+      expect(pings()).toBe(1);
+    });
+
+    test('pings again after a later load so a new Connect document is recognised', () => {
+      Connect.launch(url, handlers());
+
+      iframeStub.onload();
+      jest.advanceTimersByTime(1000);
+      fromConnect({ type: ACK_EVENT });
+      jest.advanceTimersByTime(3000);
+      expect(pings()).toBe(1);
+
+      // A new Connect document loads in the iframe (e.g. return from a bank redirect).
+      iframeStub.onload();
+      jest.advanceTimersByTime(1000);
+      expect(pings()).toBe(2);
+    });
+
+    test('a new launch after destroy gets onLoad and events once, and the old handlers none', () => {
+      const first = handlers();
+      Connect.launch(url, first);
+      iframeStub.onload();
+      iframeStub.onload();
+      iframeStub.onload();
+      Connect.destroy();
+      expect(listeners.size).toBe(0);
+
+      const second = handlers();
+      Connect.launch(url, second);
+      iframeStub.onload();
+      fromConnect({ type: ROUTE_EVENT, data: { screen: 'y' } });
+
+      expect(second.onLoad).toHaveBeenCalledTimes(1);
+      expect(second.onRoute).toHaveBeenCalledTimes(1);
+      expect(first.onRoute).not.toHaveBeenCalled();
+    });
+
+    test('a launch rejected because the iframe is still open does not make onLoad fire again', () => {
+      const first = handlers();
+      const second = handlers();
+      Connect.launch(url, first);
+      iframeStub.onload();
+
+      expect(() => Connect.launch(url, second)).toThrow(
+        'You must destroy the iframe before you can open a new one. Call "destroy()"'
+      );
+      iframeStub.onload();
+
+      expect(first.onLoad).toHaveBeenCalledTimes(1);
+      expect(second.onLoad).not.toHaveBeenCalled();
+    });
+
+    test('a new launch gets onLoad when the previous iframe was removed without destroy', () => {
+      const first = handlers();
+      Connect.launch(url, first);
+      iframeStub.onload();
+      iframeStub.parentNode = null;
+
+      const second = handlers();
+      Connect.launch(url, second);
+      iframeStub.onload();
+
+      expect(second.onLoad).toHaveBeenCalledTimes(1);
     });
   });
 
