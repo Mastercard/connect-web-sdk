@@ -78,7 +78,7 @@ export class ConnectComponent {
 
 | Event Type | Description                                                                                                                             |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| onLoad     | Called when the Connect web page is loaded and ready to display                                                                         |
+| onLoad     | Called once per launch when the Connect web page is loaded and ready to display                                                         |
 | onDone     | Called when the user successfully completes the Connect application                                                                     |
 | onCancel   | Called when the user cancels the Connect application                                                                                    |
 | onError    | Called when an error occurs while the user is using the Connect                                                                         |
